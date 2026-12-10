@@ -160,7 +160,11 @@ try {
 }
 ```
 
-Sending needs the project's **secret key**. `replyTo` is a single address: line breaks, commas and semicolons are refused with a 400. `message_id` identifies the sent message (on an older server it is filled from `mail_id`). An array `to` sends one message per recipient and returns per-recipient `results`.
+Sending needs the project's **secret key**. `replyTo` is a single address: line breaks, commas and semicolons are refused with a 400. `message_id` identifies the sent message (on an older server it is filled from `mail_id`). An array `to` sends one message per recipient and returns per-recipient `results`. Provide `text`, `html` or both. `status` is `"sent"`, or `"queued"` when the message was accepted but not yet delivered; a secret key from another project gets 403.
+
+### Verifying webhook deliveries
+
+Webhook effects are signed: each request carries `X-PGBHub-Signature: sha256=<hex>`, the HMAC-SHA256 of the raw request body with your project's webhook secret. Compute it over the exact bytes you received and compare in constant time before trusting the payload.
 
 ## Errors
 

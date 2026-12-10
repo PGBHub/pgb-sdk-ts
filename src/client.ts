@@ -826,12 +826,15 @@ export interface BucketVisibilityChange {
 }
 
 /**
- * Storage Client for Cloudflare R2 Assets
+ * Storage client for project files
  */
 export class StorageClient {
   constructor(private readonly client: PGBHubClientCore) {}
 
-  /** Upload an asset or file to Cloudflare R2 storage */
+  /**
+   * Upload a file to the project's "default" bucket. Needs the project's secret
+   * key: the server returns a signed PUT URL and the bytes go straight to it.
+   */
   async upload(
     filePath: string,
     data: any,
@@ -852,38 +855,26 @@ export class StorageClient {
       }),
     });
 
-    if (presignRes.ok) {
-      const presignData = (await presignRes.json()) as any;
-      if (presignData.upload_url) {
-        // Direct upload to R2
-        const putRes = await this.client.http(presignData.upload_url, {
-          method: "PUT",
-          headers: {
-            "Content-Type": options.contentType || "application/octet-stream",
-          },
-          body: data,
-        });
-        if (!putRes.ok) throw new PGBError(`Failed to upload file to R2 [${putRes.status}]`, { status: putRes.status });
-        return {
-          path: cleanPath,
-          url: presignData.public_url || this.getPublicUrl(cleanPath),
-        };
-      }
+    if (!presignRes.ok) {
+      throw new PGBError(`Storage upload failed [${presignRes.status}]: ${await presignRes.text().catch(() => "")}`, { status: presignRes.status });
     }
-
-    // Direct upload fallback
-    const directRes = await this.client.http(`${this.client.endpoint}/storage/${cleanPath}`, {
+    const presignData = (await presignRes.json()) as any;
+    if (!presignData.upload_url) {
+      throw new PGBError("Storage upload failed: the server returned no upload URL", { status: presignRes.status });
+    }
+    // The URL is the credential: PUT the bytes to it with the Content-Type it was signed for.
+    const target = String(presignData.upload_url).startsWith("/") ? `${this.client.endpoint}${presignData.upload_url}` : presignData.upload_url;
+    const putRes = await this.client.http(target, {
       method: "PUT",
       headers: {
         "Content-Type": options.contentType || "application/octet-stream",
-        ...(this.client.apiKey ? { Authorization: `Bearer ${this.client.apiKey}` } : {}),
       },
       body: data,
     });
-    if (!directRes.ok) throw new PGBError(`Storage upload failed [${directRes.status}]: ${await directRes.text()}`, { status: directRes.status });
+    if (!putRes.ok) throw new PGBError(`Failed to upload file to storage [${putRes.status}]`, { status: putRes.status });
     return {
       path: cleanPath,
-      url: this.getPublicUrl(cleanPath),
+      url: presignData.public_url || this.getPublicUrl(cleanPath),
     };
   }
 
@@ -928,7 +919,13 @@ export class StorageClient {
     if (!res.ok) return [];
     const data = (await res.json()) as any;
     // The server returns { objects, count }, not { files }.
-    return data.objects || [];
+    // Each object carries file_path / size_bytes / last_modified; the SDK also exposes path / size / updated_at.
+    return (data.objects || []).map((o: any) => ({
+      ...o,
+      path: o.path ?? o.file_path,
+      size: o.size ?? o.size_bytes,
+      updated_at: o.updated_at ?? o.last_modified,
+    }));
   }
 
   /** Download a stored file's raw bytes */
@@ -1852,7 +1849,7 @@ export class PGBHubClientCore {
   /** Built-In Auth-as-a-Service API */
   public readonly auth: AuthClient = new AuthClient(this);
 
-  /** Storage R2 Asset API */
+  /** Storage API */
   public readonly storage: StorageClient = new StorageClient(this);
 
   /** Transactional Email Dispatch API */
