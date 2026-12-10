@@ -129,3 +129,29 @@ test("setBucketVisibility: public with confirmPublic sends confirm_public", asyn
   await storage().setBucketVisibility("assets", "public", { confirmPublic: true });
   assert.deepEqual(body(), { visibility: "public", confirm_public: true });
 });
+
+test("upload: signed PUT URL from /storage/upload, bytes PUT to it, no key on the PUT", async () => {
+  responder = ({ url }) => url.endsWith("/storage/upload")
+    ? { ok: true, json: { upload_url: "https://acme.pgbhub.app/storage/_signed/tok", method: "PUT", public_url: "https://acme.pgbhub.app/storage/a.png" } }
+    : { ok: true, json: { success: true } };
+  const out = await storage().upload("/a.png", new Uint8Array([1]), { contentType: "image/png" });
+  assert.deepEqual(body(0), { file_path: "a.png", content_type: "image/png" });
+  assert.equal(calls[1].url, "https://acme.pgbhub.app/storage/_signed/tok");
+  assert.equal(calls[1].init.method, "PUT");
+  assert.equal(calls[1].init.headers.Authorization, undefined);
+  assert.equal(out.url, "https://acme.pgbhub.app/storage/a.png");
+});
+
+test("upload: a refused presign (publishable key) throws with the status instead of guessing another route", async () => {
+  responder = () => ({ ok: false, status: 401, json: { error: "secret key required" } });
+  await assert.rejects(storage().upload("a.png", "x"), (err: any) => err instanceof PGBError && err.status === 401);
+  assert.equal(calls.length, 1);
+});
+
+test("list: maps the server's file_path / size_bytes / last_modified", async () => {
+  responder = () => ({ ok: true, json: { objects: [{ file_path: "a.png", size_bytes: 5, last_modified: "t" }], count: 1 } });
+  const [f] = await storage().list();
+  assert.equal(f.path, "a.png");
+  assert.equal(f.size, 5);
+  assert.equal(f.updated_at, "t");
+});

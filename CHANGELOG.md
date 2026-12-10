@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+**Fixes**
+- `storage.upload()` follows the platform's signed-PUT flow only: it asks `POST /storage/upload` (secret key) for a signed URL into the project's "default" bucket and PUTs the bytes to it. A refused request (for example a publishable key, 401) now throws a `PGBError` with the status instead of trying a route that does not exist. Relative upload URLs are resolved against the endpoint.
+- `storage.list()` maps the server's `file_path`, `size_bytes` and `last_modified` to `path`, `size` and `updated_at` (the original fields stay on each item).
+- Customer-facing text no longer names the storage vendor.
+
+**Docs**
+- `mail.send()`: `status` is `"sent"` or `"queued"` (accepted, not yet delivered); text or html is required.
+- Verifying `X-PGBHub-Signature` on webhooks.
+
 ## 0.2.0 (unreleased)
 
 **New**

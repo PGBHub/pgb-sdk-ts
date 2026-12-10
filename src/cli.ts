@@ -397,7 +397,7 @@ async function handleDev(args: string[]) {
    - POST /auth/signup       (Simulated Auth User Registration)
    - POST /auth/login        (Simulated Auth JWT Session Generation)
    - GET  /auth/user         (Simulated User Profile)
-   - POST /storage/upload    (Simulated Cloudflare R2 Uploads)
+   - POST /storage/upload    (file uploads)
    - POST /mail/send         (Console-Logged Transactional Email)
    - POST /functions/:name   (Edge Function Simulator)
    - GET  /health            (Simulator Health Check)
