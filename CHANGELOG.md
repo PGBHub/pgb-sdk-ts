@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- **Renamed** to `@pgbhub/sdk`.
+- The default project address now reaches the API: data, actions, schema and management calls (`/v1/...`, `/api/...`) go to `https://console.pgbhub.com` when the endpoint is `https://<project>.pgbhub.app`, which never served them. Auth, storage, mail, functions and SQL stay on the project address. `PGBHUB_API_URL` overrides.
+- `pgb init` writes `pgbhub.app` addresses (they pointed at `pgbhub.dev`) and depends on `@pgbhub/sdk`.
+
 ## 0.3.0
 
 **Fixes**

@@ -95,13 +95,13 @@ test("uploadToSignedUrl: a relative URL is resolved against the endpoint; a refu
 test("createBucket: visibility defaults to public; the project comes from the endpoint slug", async () => {
   responder = () => ({ ok: true, status: 201, json: { success: true, bucket: "assets", visibility: "public" } });
   await storage().createBucket("assets");
-  assert.equal(calls[0].url, "https://acme.pgbhub.app/api/v1/projects/acme/storage/buckets");
+  assert.equal(calls[0].url, "https://console.pgbhub.com/api/v1/projects/acme/storage/buckets");
   assert.deepEqual(body(), { name: "assets", visibility: "public" });
 });
 
 test("createBucket: private, addressed by projectId when configured", async () => {
   await storage({ projectId: "prj_1" }).createBucket("receipts", { visibility: "private" });
-  assert.equal(calls[0].url, "https://acme.pgbhub.app/api/v1/projects/prj_1/storage/buckets");
+  assert.equal(calls[0].url, "https://console.pgbhub.com/api/v1/projects/prj_1/storage/buckets");
   assert.deepEqual(body(), { name: "receipts", visibility: "private" });
 });
 
@@ -114,7 +114,7 @@ test("createBucket: without a project it explains what to configure", async () =
 test("setBucketVisibility: private needs no confirmation", async () => {
   responder = () => ({ ok: true, json: { success: true, bucket: "receipts", visibility: "private", previous_visibility: "public", note: "n" } });
   const out = await storage().setBucketVisibility("receipts", "private");
-  assert.equal(calls[0].url, "https://acme.pgbhub.app/api/v1/projects/acme/storage/buckets/receipts/visibility");
+  assert.equal(calls[0].url, "https://console.pgbhub.com/api/v1/projects/acme/storage/buckets/receipts/visibility");
   assert.deepEqual(body(), { visibility: "private" });
   assert.equal(out.previous_visibility, "public");
 });

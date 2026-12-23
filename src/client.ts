@@ -1210,7 +1210,7 @@ export class FunctionsClient {
 
     if (res.status === 404) {
       // Fallback to database-scoped function route
-      const fallbackUrl = `${this.client.endpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions/${encodeURIComponent(cleanFn)}/invoke${queryStr}`;
+      const fallbackUrl = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions/${encodeURIComponent(cleanFn)}/invoke${queryStr}`;
       res = await this.client.http(fallbackUrl, {
         method: "POST",
         headers: {
@@ -1232,7 +1232,7 @@ export class FunctionsClient {
 
   /** List all configured cloud functions */
   async list(): Promise<any[]> {
-    const url = `${this.client.endpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions`;
+    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions`;
     const res = await this.client.http(url, {
       headers: {
         Accept: "application/json",
@@ -1253,7 +1253,7 @@ export class FunctionsClient {
    * check existence first and switch between POST/PUT.
    */
   async deploy(name: string, code: string, options: FunctionDeployOptions = {}): Promise<any> {
-    const url = `${this.client.endpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions`;
+    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions`;
     const res = await this.client.http(url, {
       method: "POST",
       headers: {
@@ -1285,7 +1285,7 @@ export class FunctionsClient {
 
   /** Delete a cloud function */
   async delete(name: string): Promise<boolean> {
-    const url = `${this.client.endpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions/${encodeURIComponent(name)}`;
+    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions/${encodeURIComponent(name)}`;
     const res = await this.client.http(url, {
       method: "DELETE",
       headers: {
@@ -1369,7 +1369,7 @@ export class CronClient {
   constructor(private readonly client: PGBHubClientCore) {}
 
   private get base(): string {
-    return `${this.client.endpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/crons`;
+    return `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/crons`;
   }
 
   private headers(): Record<string, string> {
@@ -1525,7 +1525,7 @@ export class JobsClient {
   constructor(private readonly client: PGBHubClientCore) {}
 
   private get base(): string {
-    return `${this.client.endpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/jobs`;
+    return `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/jobs`;
   }
 
   private headers(): Record<string, string> {
@@ -1661,7 +1661,7 @@ export class QueuesClient {
   }
 
   private url(queueName: string, action: string): string {
-    return `${this.client.endpoint}/api/v1/projects/${encodeURIComponent(this.requireProjectId())}/queues/${encodeURIComponent(queueName)}/${action}`;
+    return `${this.client.apiEndpoint}/api/v1/projects/${encodeURIComponent(this.requireProjectId())}/queues/${encodeURIComponent(queueName)}/${action}`;
   }
 
   /** Send a message to a queue */
@@ -1751,7 +1751,7 @@ export class RealtimeClient {
 
   /** Broadcast a message to a realtime channel */
   async broadcast(channel: string, payload: unknown, options: BroadcastOptions = {}): Promise<BroadcastResult> {
-    const url = `${this.client.endpoint}/api/v1/realtime/channels/${encodeURIComponent(channel)}/broadcast`;
+    const url = `${this.client.apiEndpoint}/api/v1/realtime/channels/${encodeURIComponent(channel)}/broadcast`;
     const res = await this.client.http(url, {
       method: "POST",
       headers: this.headers(),
@@ -1771,7 +1771,7 @@ export class RealtimeClient {
    */
   subscribe(channel: string, onEvent: (evt: RealtimeEvent) => void, onError?: (err: unknown) => void): () => void {
     const controller = new AbortController();
-    const url = `${this.client.endpoint}/api/v1/realtime/stream?channel=${encodeURIComponent(channel)}`;
+    const url = `${this.client.apiEndpoint}/api/v1/realtime/stream?channel=${encodeURIComponent(channel)}`;
 
     (async () => {
       try {
@@ -1830,8 +1830,25 @@ export class RealtimeClient {
   }
 }
 
+/**
+ * A project's own address (https://<project>.pgbhub.app) serves auth, storage,
+ * mail, functions and SQL, but not the data, actions, schema or management
+ * routes (/v1/..., /api/...): those are served by the shared API host. With a
+ * project address those calls go there; any other endpoint serves everything
+ * itself. `PGBHUB_API_URL` overrides.
+ */
+function resolveApiEndpoint(endpoint: string, override: string | undefined, projectDomain: string): string {
+  if (override) return override.replace(/\/$/, "");
+  if (projectDomain !== "pgbhub.app") return endpoint;
+  let host = "";
+  try { host = new URL(endpoint).hostname.toLowerCase(); } catch { return endpoint; }
+  return /^[^.]+\.pgbhub\.app$/.test(host) ? "https://console.pgbhub.com" : endpoint;
+}
+
 export class PGBHubClientCore {
   readonly endpoint: string;
+  /** Where the data, actions, schema and management routes are served (see resolveApiEndpoint). */
+  readonly apiEndpoint: string;
   readonly apiKey?: string;
   readonly dbUrl?: string;
   readonly database: string;
@@ -1883,6 +1900,7 @@ export class PGBHubClientCore {
       env("PGBHUB_PROJECT_URL") ||
       (this.projectId ? `https://${this.projectId}.${projectDomain}` : "https://console.pgbhub.com")
     ).replace(/\/$/, "");
+    this.apiEndpoint = resolveApiEndpoint(this.endpoint, env("PGBHUB_API_URL"), projectDomain);
     this.apiKey = config.apiKey || env("PGBHUB_API_KEY") || env("PGBHUB_PUBLISHABLE_KEY");
     this.dbUrl = config.dbUrl || env("DATABASE_URL");
     const explicitDb = config.database || env("PGBHUB_DATABASE");
@@ -1931,6 +1949,12 @@ export class PGBHubClientCore {
         return (params: Record<string, unknown> = {}, opts: ActionInvokeOptions = {}) => this.invokeAction(prop, params, opts);
       },
     });
+  }
+
+  /** The full URL of an API path: data, actions, schema and management routes go to `apiEndpoint`, the rest to `endpoint`. */
+  private urlFor(path: string): string {
+    const p = path.startsWith("/") ? path : `/${path}`;
+    return `${/^\/(v1|api)(\/|\?|$)/.test(p) ? this.apiEndpoint : this.endpoint}${p}`;
   }
 
   /** Access a table model for typed CRUD operations */
@@ -2002,7 +2026,7 @@ export class PGBHubClientCore {
     if (this.databaseExplicit) params.set("dbname", this.database);
     for (const [k, v] of Object.entries(options.query || {})) if (v !== undefined && v !== "") params.set(k, String(v));
     const qs = params.toString();
-    const url = `${this.endpoint}${path.startsWith("/") ? path : `/${path}`}${qs ? `?${qs}` : ""}`;
+    const url = `${this.urlFor(path)}${qs ? `?${qs}` : ""}`;
     const res = await this.http(url, {
       method,
       headers: {
@@ -2027,7 +2051,7 @@ export class PGBHubClientCore {
 
   /** Generic authenticated API request helper */
   async request<R = unknown>(path: string, body: Record<string, unknown>): Promise<R> {
-    const url = `${this.endpoint}${path.startsWith("/") ? path : `/${path}`}`;
+    const url = this.urlFor(path);
     const res = await this.http(url, {
       method: "POST",
       headers: {
@@ -2066,7 +2090,7 @@ export class PGBHubClientCore {
     url: string;
     message: string;
   }> {
-    const url = `${this.endpoint}/api/v1/databases`;
+    const url = `${this.apiEndpoint}/api/v1/databases`;
     const res = await this.http(url, {
       method: "POST",
       headers: {
@@ -2089,7 +2113,7 @@ export class PGBHubClientCore {
 
   /** Fetch the structured machine-readable /schema.json metadata */
   async getSchema(): Promise<SchemaJson> {
-    const url = `${this.endpoint}/api/v1/databases/${encodeURIComponent(this.database)}/schema.json`;
+    const url = `${this.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.database)}/schema.json`;
     const res = await this.http(url, {
       headers: {
         Accept: "application/json",

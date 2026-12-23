@@ -173,7 +173,7 @@ test("no database is sent unless one was configured (so a project key uses its o
   assert.match(calls[0].url, /\/v1\/actions\?dbname=appdb$/);
   calls = [];
   await makeClient().actions.$list();
-  assert.equal(calls[0].url, "https://acme.pgbhub.app/v1/actions");
+  assert.equal(calls[0].url, "https://console.pgbhub.com/v1/actions");
 });
 
 // ─── Auth ───────────────────────────────────────────────────────────────
@@ -312,7 +312,7 @@ test("pgb.actions.$list / $get map to the API and unwrap the response", async ()
   const client = makeClient();
   assert.equal((await client.actions.$list())[0].name, "saveUser");
   assert.equal((await client.actions.$get("saveUser")).name, "saveUser");
-  assert.equal(calls[1].url, "https://acme.pgbhub.app/v1/actions/saveUser");
+  assert.equal(calls[1].url, "https://console.pgbhub.com/v1/actions/saveUser");
 });
 
 test("pgb.actions.$register sends the SQL and typed effects in the API's shape", async () => {
@@ -327,7 +327,7 @@ test("pgb.actions.$register sends the SQL and typed effects in the API's shape",
       { type: "mail", to: "{{params.email}}", subject: "Hi", text: "Welcome" },
     ],
   });
-  assert.equal(calls[0].url, "https://acme.pgbhub.app/v1/actions/register");
+  assert.equal(calls[0].url, "https://console.pgbhub.com/v1/actions/register");
   const body = JSON.parse(calls[0].init.body);
   assert.equal(body.sql_template, "INSERT INTO users (name) VALUES (%(name)s) RETURNING id");
   assert.equal(body.effects.length, 2);
@@ -352,9 +352,9 @@ test("$run, $delete, $deliveries and $retryDelivery", async () => {
   assert.equal(JSON.parse(calls[0].init.body).dry_run, true);
   const deliveries = await client.actions.$deliveries({ action: "saveUser", status: "failed", limit: 10 });
   assert.equal(deliveries[0].error, "boom");
-  assert.equal(calls[1].url, "https://acme.pgbhub.app/v1/actions/deliveries?action=saveUser&status=failed&limit=10");
+  assert.equal(calls[1].url, "https://console.pgbhub.com/v1/actions/deliveries?action=saveUser&status=failed&limit=10");
   await client.actions.$retryDelivery(5);
-  assert.equal(calls[2].url, "https://acme.pgbhub.app/v1/actions/deliveries/5/retry");
+  assert.equal(calls[2].url, "https://console.pgbhub.com/v1/actions/deliveries/5/retry");
   assert.equal(calls[2].init.method, "POST");
   await client.actions.$delete("saveUser");
   assert.equal(calls[3].init.method, "DELETE");
@@ -375,5 +375,5 @@ test("the dynamic client still calls an action by name", async () => {
   const pgb: any = createClient({ endpoint: "https://acme.pgbhub.app", apiKey: "k" });
   const res = await pgb.saveUser({ name: "A" });
   assert.equal(res.effects_queued, 2);
-  assert.equal(calls[0].url, "https://acme.pgbhub.app/v1/actions/invoke");
+  assert.equal(calls[0].url, "https://console.pgbhub.com/v1/actions/invoke");
 });

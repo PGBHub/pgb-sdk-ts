@@ -1,4 +1,4 @@
-# @pgb/sdk
+# @pgbhub/sdk
 
 The official TypeScript / Node.js SDK for **PGBHub Cloud**: database, authentication, storage, mail, functions, cron, jobs, queues, realtime and actions, from one typed client.
 
@@ -7,13 +7,13 @@ The official TypeScript / Node.js SDK for **PGBHub Cloud**: database, authentica
 - Typed errors, request timeouts and safe retries built in.
 
 ```bash
-npm install @pgb/sdk
+npm install @pgbhub/sdk
 ```
 
 ## Create a client
 
 ```ts
-import { createClient } from "@pgb/sdk";
+import { createClient } from "@pgbhub/sdk";
 
 // In a browser or mobile app: your project's PUBLISHABLE key (pgb_pub_...).
 const pgb = createClient("my-project", { key: "pgb_pub_..." });
@@ -23,6 +23,8 @@ const admin = createClient({ projectId: "my-project", apiKey: process.env.PGBHUB
 ```
 
 `createClient("my-project")` talks to `https://my-project.pgbhub.app`. You can also pass `endpoint` (any URL, such as `http://localhost:4000`), or set the environment variables `PGBHUB_PROJECT_ID`, `PGBHUB_ENDPOINT`, `PGBHUB_API_KEY` / `PGBHUB_PUBLISHABLE_KEY`, `PGBHUB_DATABASE`.
+
+The data, actions, schema and management calls are served by `https://console.pgbhub.com`, not by the project address; the SDK sends them there by itself. Set `PGBHUB_API_URL` to override.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -142,7 +144,7 @@ await admin.actions.$delete("saveUser");
 ## Mail
 
 ```ts
-import { PGBError, MAIL_PROVIDER_UNAVAILABLE } from "@pgb/sdk";
+import { PGBError, MAIL_PROVIDER_UNAVAILABLE } from "@pgbhub/sdk";
 
 try {
   const sent = await admin.mail.send({
@@ -171,7 +173,7 @@ Webhook effects are signed: each request carries `X-PGBHub-Signature: sha256=<he
 Every failed request throws a `PGBError`:
 
 ```ts
-import { PGBError } from "@pgb/sdk";
+import { PGBError } from "@pgbhub/sdk";
 
 try {
   await pgb.auth.signIn({ email, password });
