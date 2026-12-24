@@ -237,11 +237,25 @@ await pgb.storage.setBucketVisibility("assets", "public", { confirmPublic: true 
 
 `pgb.createDatabase(name)` provisions a database (needs an account-level key) and `pgb.getSchema()` returns the schema for type generation.
 
+`updateOne` and `deleteOne` change one row: when several match, the row is picked by its `id`, and a table without a unique `id` throws. `pgb.from(name)` is the same as `pgb.table(name)`.
+
+## Document collections
+
+```typescript
+const notes = pgb.collection<{ title: string }>("notes");
+const doc = await notes.insertOne({ title: "Hello" });            // first insert with a secret key creates it
+await notes.find({ title: "Hello" }, { sort: { created_at: -1 }, limit: 10 });
+await notes.updateOne({ id: doc.id }, { title: "Hi" });           // updateMany for all matches
+await notes.deleteOne({ id: doc.id });
+```
+
+`realtime.subscribe` reconnects after a dropped stream and asks for what it missed.
+
 ## Local development and types
 
 ```bash
 npx pgb pull --db my_database --out src/types/pgbhub.d.ts   # generate types from your schema
-npx pgb dev                                                 # run a local mock gateway
+npx pgb dev                                                 # run a local mock gateway (auth, SQL, mail, storage, functions)
 ```
 
 ## Versioning
