@@ -54,7 +54,7 @@ Options:
   --port <port>        Port for pgb dev simulator (default: 4000)
   --endpoint <url>     PGBHub Cloud endpoint (default: $PGBHUB_ENDPOINT or https://console.pgbhub.com)
   --key <api-key>      PGBHub API Key (default: $PGBHUB_API_KEY)
-  --db <dbname>        Target database name (default: postgres)
+  --db <dbname>        Target database name (default: the one the key belongs to)
   --out <filename>     Output filename for pgb pull (default: pgbhub.d.ts)
 `);
 }
@@ -83,14 +83,14 @@ You can obtain your secret key from your PGBHub Console dashboard.
 
   const configDir = path.join(os.homedir(), ".pgbhub");
   const configFile = path.join(configDir, "config.json");
-  if (!fs.existsSync(configDir)) {
-    fs.mkdirSync(configDir, { recursive: true });
-  }
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
 
   const endpointIndex = args.indexOf("--endpoint");
   const endpoint = endpointIndex !== -1 ? args[endpointIndex + 1] : process.env.PGBHUB_ENDPOINT || "https://console.pgbhub.com";
 
-  fs.writeFileSync(configFile, JSON.stringify({ apiKey: key, endpoint, loggedInAt: new Date().toISOString() }, null, 2));
+  // The file holds a secret key: owner-only, also when an older version already created it.
+  if (fs.existsSync(configFile)) fs.chmodSync(configFile, 0o600);
+  fs.writeFileSync(configFile, JSON.stringify({ apiKey: key, endpoint, loggedInAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
   console.log(`✅ Successfully logged in! Credentials saved to ~/.pgbhub/config.json`);
 }
 
@@ -212,6 +212,14 @@ DATABASE_URL=postgresql://${projectName}_app:password@db.pgbhub.app:5433/${proje
 `
   );
 
+  // Keys and passwords live in .env: keep it out of version control.
+  fs.writeFileSync(path.join(targetDir, ".gitignore"), `node_modules/
+.env
+.env.*
+!.env.example
+.pgbhub/
+`);
+
   // 7. package.json
   fs.writeFileSync(
     path.join(targetDir, "package.json"),
@@ -225,7 +233,7 @@ DATABASE_URL=postgresql://${projectName}_app:password@db.pgbhub.app:5433/${proje
           pull: "pgb pull",
         },
         dependencies: {
-          "@pgbhub/sdk": "^0.4.0",
+          "@pgbhub/sdk": "^0.5.0",
         },
       },
       null,
@@ -381,8 +389,8 @@ async function handleDev(args: string[]) {
           })
         );
       } else {
-        res.writeHead(200);
-        res.end(JSON.stringify({ success: true, simulator: "pgb-dev", path: pathname }));
+        res.writeHead(501);
+        res.end(JSON.stringify({ success: false, simulator: "pgb-dev", error: `${pathname} is not supported in pgb dev. Point the client at your PGBHub project to use it.` }));
       }
     });
   });
@@ -408,20 +416,35 @@ Press Ctrl+C to terminate simulator.
   });
 }
 
+function option(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i !== -1 ? args[i + 1] : undefined;
+}
+
+/**
+ * Where to connect: flags, then environment, then what `pgb login` saved. The saved key is only sent to
+ * the endpoint it was saved for.
+ */
+export function connectionSettings(args: string[], home: string = os.homedir()): { endpoint: string; apiKey?: string; database?: string } {
+  let saved: { apiKey?: string; endpoint?: string } = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(path.join(home, ".pgbhub", "config.json"), "utf-8"));
+  } catch {
+    // not logged in
+  }
+  const asked = option(args, "--endpoint") || process.env.PGBHUB_ENDPOINT;
+  const endpoint = asked || saved.endpoint || "https://console.pgbhub.com";
+  const apiKey = option(args, "--key") || process.env.PGBHUB_API_KEY || (!asked || asked === saved.endpoint ? saved.apiKey : undefined);
+  return { endpoint, apiKey, database: option(args, "--db") || process.env.PGBHUB_DATABASE };
+}
+
 async function handlePull(args: string[]) {
-  const endpointIndex = args.indexOf("--endpoint");
-  const endpoint = endpointIndex !== -1 ? args[endpointIndex + 1] : process.env.PGBHUB_ENDPOINT || "https://console.pgbhub.com";
-
-  const keyIndex = args.indexOf("--key");
-  const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : process.env.PGBHUB_API_KEY;
-
-  const dbIndex = args.indexOf("--db");
-  const database = dbIndex !== -1 ? args[dbIndex + 1] : process.env.PGBHUB_DATABASE || "postgres";
+  const { endpoint, apiKey, database } = connectionSettings(args);
 
   const outIndex = args.indexOf("--out");
   const outputFile = outIndex !== -1 ? args[outIndex + 1] : "pgbhub.d.ts";
 
-  console.log(`📡 Connecting to PGBHub at ${endpoint} (db: ${database})...`);
+  console.log(`📡 Connecting to PGBHub at ${endpoint}${database ? ` (db: ${database})` : ""}...`);
   const client = createClient({ endpoint, apiKey, database });
 
   try {
@@ -440,14 +463,7 @@ async function handlePull(args: string[]) {
 }
 
 async function handleInspect(args: string[]) {
-  const endpointIndex = args.indexOf("--endpoint");
-  const endpoint = endpointIndex !== -1 ? args[endpointIndex + 1] : process.env.PGBHUB_ENDPOINT || "https://console.pgbhub.com";
-
-  const keyIndex = args.indexOf("--key");
-  const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : process.env.PGBHUB_API_KEY;
-
-  const dbIndex = args.indexOf("--db");
-  const database = dbIndex !== -1 ? args[dbIndex + 1] : process.env.PGBHUB_DATABASE || "postgres";
+  const { endpoint, apiKey, database } = connectionSettings(args);
 
   const client = createClient({ endpoint, apiKey, database });
   try {
@@ -459,11 +475,13 @@ async function handleInspect(args: string[]) {
   }
 }
 
-function generateDeclarationContent(schema: SchemaJson): string {
+export function generateDeclarationContent(schema: SchemaJson): string {
   const tableInterfaces: string[] = [];
   const tableAccessors: string[] = [];
   const actionSignatures: string[] = [];
   const directActionMethods: string[] = [];
+
+  const declared = new Set<string>();
 
   for (const [_key, table] of Object.entries(schema.tables)) {
     const interfaceName = toPascalCase(table.name);
@@ -477,9 +495,10 @@ function generateDeclarationContent(schema: SchemaJson): string {
 
     tableInterfaces.push(`  export interface ${interfaceName} {\n${fields.join("\n")}\n  }`);
 
-    tableAccessors.push(`    /** Typed table model for '${table.name}' */\n    readonly ${singularName}: TableClient<Schema.${interfaceName}>;`);
-    if (pluralName !== singularName) {
-      tableAccessors.push(`    /** Typed table model for '${table.name}' */\n    readonly ${pluralName}: TableClient<Schema.${interfaceName}>;`);
+    for (const accessor of [singularName, pluralName]) {
+      if (declared.has(accessor)) continue;
+      declared.add(accessor);
+      tableAccessors.push(`    /** Typed table model for '${table.name}' */\n    readonly ${accessor}: TableClient<Schema.${interfaceName}>;`);
     }
   }
 
@@ -503,7 +522,7 @@ declare module "@pgbhub/sdk" {
 ${tableInterfaces.join("\n\n")}
   }
 
-  export interface PGBHubClient {
+  export interface PGBHubClientModels {
     // --- Typed Table Accessors (ORM / Query Paradigm) ---
 ${tableAccessors.length > 0 ? tableAccessors.join("\n") : "    // No public tables"}
 

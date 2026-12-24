@@ -41,7 +41,7 @@ export interface PGBHubClientConfig {
   apiKey?: string;
   /** Direct PostgreSQL Connection URL (optional for direct pooler connections) */
   dbUrl?: string;
-  /** Database name target (default: postgres) */
+  /** Database name target (default: the database the API key belongs to) */
   database?: string;
   /** Project ID — required by QueuesClient, whose routes are addressed by project rather than database.
    *  When no `endpoint` is given it also selects the project's own address, https://<projectId>.pgbhub.app. */
@@ -263,9 +263,14 @@ export class TableClient<T = Record<string, any>> {
     return res.rows || [];
   }
 
-  /** Update first record matching filter */
+  /**
+   * Update one row and return it (null when nothing matches). When several rows match, the row is
+   * picked by its `id` column; a table without one throws instead of changing them all.
+   */
   async updateOne(filter: Partial<T>, data: Partial<T>): Promise<T | null> {
-    const rows = await this.update(filter, data);
+    const one = await this.singleRowFilter(filter, "updateOne");
+    if (!one) return null;
+    const rows = await this.update(one, data);
     return rows.length > 0 ? rows[0] : null;
   }
 
@@ -277,9 +282,29 @@ export class TableClient<T = Record<string, any>> {
     });
   }
 
-  /** Delete single record matching filter */
+  /** Delete one row. Several matches are handled as in `updateOne`. */
   async deleteOne(filter: Partial<T>): Promise<{ affected_rows: number }> {
-    return this.delete(filter);
+    const one = await this.singleRowFilter(filter, "deleteOne");
+    return one ? this.delete(one) : { affected_rows: 0 };
+  }
+
+  /** A filter that matches exactly one row, or null when none matches. The data API has no row limit on writes. */
+  private async singleRowFilter(filter: Partial<T>, method: string): Promise<Partial<T> | null> {
+    const wanted = JSON.parse(JSON.stringify(filter ?? {})) as Record<string, unknown>; // undefined values are never sent
+    if (Object.keys(wanted).length === 0) throw new PGBError(`${method}() needs a non-empty filter`, { code: "filter_required" });
+    const rows = (await this.find(wanted as Partial<T>, { limit: 2 })) as any[];
+    if (rows.length === 0) return null;
+    const id = rows[0]?.id;
+    if (typeof id === "string" || typeof id === "number") {
+      const narrowed = { ...wanted, id } as unknown as Partial<T>;
+      if (rows.length === 1 || (await this.find(narrowed, { limit: 2 })).length === 1) return narrowed;
+    } else if (rows.length === 1) {
+      return wanted as Partial<T>;
+    }
+    throw new PGBError(
+      `${method}() matched more than one row in '${this.tableName}': filter on a unique column (or use update()/delete() to change them all)`,
+      { code: "multiple_rows" },
+    );
   }
 
   /** Count records matching filter */
@@ -289,6 +314,100 @@ export class TableClient<T = Record<string, any>> {
       filter,
     });
     return res.count ?? 0;
+  }
+}
+
+export interface CollectionDocument<T = Record<string, any>> {
+  id: string;
+  data: T;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CollectionFindOptions {
+  /** Field name to 1/"asc" or -1/"desc". */
+  sort?: Record<string, 1 | -1 | "asc" | "desc">;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Document collections (`/v1/collections/*`). Filters take field equality and
+ * `$eq $ne $gt $gte $lt $lte $in $nin $exists`; `id`, `created_at` and `updated_at` can be filtered too.
+ * The first insert with a secret key creates the collection.
+ */
+export class CollectionClient<T = Record<string, any>> {
+  constructor(private readonly client: PGBHubClientCore, public readonly name: string) {}
+
+  private path(suffix = ""): string {
+    return `/v1/collections/${encodeURIComponent(this.name)}${suffix}`;
+  }
+
+  private documentPath(id: string): string {
+    if (id === "." || id === "..") throw new PGBError(`'${id}' cannot be used as a document id`, { code: "invalid_id" });
+    return this.path(`/documents/${encodeURIComponent(id)}`);
+  }
+
+  async insertOne(doc: T & { id?: string }): Promise<CollectionDocument<T>> {
+    return (await this.client.api<{ document: CollectionDocument<T> }>("POST", this.path("/insert"), { body: { data: doc as any } })).document;
+  }
+
+  async insertMany(docs: Array<T & { id?: string }>): Promise<CollectionDocument<T>[]> {
+    return (await this.client.api<{ documents: CollectionDocument<T>[] }>("POST", this.path("/insert"), { body: { documents: docs as any } })).documents;
+  }
+
+  async find(filter: Record<string, unknown> = {}, options: CollectionFindOptions = {}): Promise<CollectionDocument<T>[]> {
+    return (await this.client.api<{ documents: CollectionDocument<T>[] }>("POST", this.path("/find"), { body: { filter, ...options } })).documents;
+  }
+
+  async findOne(filter: Record<string, unknown> = {}, options: CollectionFindOptions = {}): Promise<CollectionDocument<T> | null> {
+    return (await this.find(filter, { ...options, limit: 1 }))[0] ?? null;
+  }
+
+  async findById(id: string): Promise<CollectionDocument<T> | null> {
+    return this.orNull(async () => (await this.client.api<{ document: CollectionDocument<T> }>("GET", this.documentPath(id))).document);
+  }
+
+  async count(filter: Record<string, unknown> = {}): Promise<number> {
+    return (await this.client.api<{ count: number }>("POST", this.path("/count"), { body: { filter } })).count;
+  }
+
+  /** Set top-level fields on one matching document and return it (null when nothing matches). */
+  async updateOne(filter: Record<string, unknown>, data: Partial<T>): Promise<CollectionDocument<T> | null> {
+    const id = await this.oneId(filter, "updateOne");
+    if (id === null) return null;
+    return this.orNull(async () => (await this.client.api<{ document: CollectionDocument<T> }>("PATCH", this.documentPath(id), { body: { data: data as any } })).document);
+  }
+
+  async updateMany(filter: Record<string, unknown>, data: Partial<T>): Promise<{ affected_count: number }> {
+    return this.client.api("POST", this.path("/update"), { body: { filter, data: data as any } });
+  }
+
+  async deleteOne(filter: Record<string, unknown>): Promise<{ affected_count: number }> {
+    const id = await this.oneId(filter, "deleteOne");
+    const done = id === null ? null : await this.orNull(() => this.client.api<{ affected_count: number }>("DELETE", this.documentPath(id)));
+    return done ?? { affected_count: 0 };
+  }
+
+  async deleteMany(filter: Record<string, unknown>): Promise<{ affected_count: number }> {
+    return this.client.api("POST", this.path("/delete"), { body: { filter } });
+  }
+
+  private async oneId(filter: Record<string, unknown>, method: string): Promise<string | null> {
+    const wanted = JSON.parse(JSON.stringify(filter ?? {})) as Record<string, unknown>;
+    const keys = Object.keys(wanted);
+    if (keys.length === 0) throw new PGBError(`${method}() needs a non-empty filter`, { code: "filter_required" });
+    if (keys.length === 1 && typeof wanted.id === "string") return wanted.id;
+    return (await this.findOne(wanted))?.id ?? null;
+  }
+
+  private async orNull<R>(call: () => Promise<R>): Promise<R | null> {
+    try {
+      return await call();
+    } catch (err) {
+      if (err instanceof PGBError && err.status === 404) return null;
+      throw err;
+    }
   }
 }
 
@@ -1210,7 +1329,7 @@ export class FunctionsClient {
 
     if (res.status === 404) {
       // Fallback to database-scoped function route
-      const fallbackUrl = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions/${encodeURIComponent(cleanFn)}/invoke${queryStr}`;
+      const fallbackUrl = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.client.resolveDatabase())}/functions/${encodeURIComponent(cleanFn)}/invoke${queryStr}`;
       res = await this.client.http(fallbackUrl, {
         method: "POST",
         headers: {
@@ -1232,7 +1351,7 @@ export class FunctionsClient {
 
   /** List all configured cloud functions */
   async list(): Promise<any[]> {
-    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions`;
+    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.client.resolveDatabase())}/functions`;
     const res = await this.client.http(url, {
       headers: {
         Accept: "application/json",
@@ -1253,7 +1372,7 @@ export class FunctionsClient {
    * check existence first and switch between POST/PUT.
    */
   async deploy(name: string, code: string, options: FunctionDeployOptions = {}): Promise<any> {
-    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions`;
+    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.client.resolveDatabase())}/functions`;
     const res = await this.client.http(url, {
       method: "POST",
       headers: {
@@ -1285,7 +1404,7 @@ export class FunctionsClient {
 
   /** Delete a cloud function */
   async delete(name: string): Promise<boolean> {
-    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/functions/${encodeURIComponent(name)}`;
+    const url = `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.client.resolveDatabase())}/functions/${encodeURIComponent(name)}`;
     const res = await this.client.http(url, {
       method: "DELETE",
       headers: {
@@ -1368,8 +1487,8 @@ export interface UpdateCronJobFields {
 export class CronClient {
   constructor(private readonly client: PGBHubClientCore) {}
 
-  private get base(): string {
-    return `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/crons`;
+  private async base(): Promise<string> {
+    return `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.client.resolveDatabase())}/crons`;
   }
 
   private headers(): Record<string, string> {
@@ -1390,7 +1509,7 @@ export class CronClient {
 
   /** List scheduled cron jobs */
   async list(): Promise<CronJob[]> {
-    const res = await this.client.http(this.base, { headers: this.headers() });
+    const res = await this.client.http(await this.base(), { headers: this.headers() });
     const data = await this.handle<{ crons: CronJob[] }>(res, "list");
     return data.crons || [];
   }
@@ -1403,7 +1522,7 @@ export class CronClient {
     targetConfig: Record<string, unknown>,
     options: CreateCronJobOptions = {}
   ): Promise<CronJob> {
-    const res = await this.client.http(this.base, {
+    const res = await this.client.http(await this.base(), {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
@@ -1425,7 +1544,7 @@ export class CronClient {
 
   /** Enable or disable a cron job */
   async toggle(cronId: string, enabled: boolean): Promise<CronJob> {
-    const res = await this.client.http(`${this.base}/${encodeURIComponent(cronId)}/toggle`, {
+    const res = await this.client.http(`${await this.base()}/${encodeURIComponent(cronId)}/toggle`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({ enabled }),
@@ -1435,7 +1554,7 @@ export class CronClient {
 
   /** Manually trigger a cron job to run immediately */
   async run(cronId: string): Promise<Record<string, unknown>> {
-    const res = await this.client.http(`${this.base}/${encodeURIComponent(cronId)}/run`, {
+    const res = await this.client.http(`${await this.base()}/${encodeURIComponent(cronId)}/run`, {
       method: "POST",
       headers: this.headers(),
     });
@@ -1444,7 +1563,7 @@ export class CronClient {
 
   /** Delete a cron job */
   async delete(cronId: string): Promise<{ deleted: boolean; id: string }> {
-    const res = await this.client.http(`${this.base}/${encodeURIComponent(cronId)}`, {
+    const res = await this.client.http(`${await this.base()}/${encodeURIComponent(cronId)}`, {
       method: "DELETE",
       headers: this.headers(),
     });
@@ -1453,7 +1572,7 @@ export class CronClient {
 
   /** List recent run history for a cron job */
   async listRuns(cronId: string, limit: number = 50): Promise<CronRun[]> {
-    const res = await this.client.http(`${this.base}/${encodeURIComponent(cronId)}/runs?limit=${limit}`, {
+    const res = await this.client.http(`${await this.base()}/${encodeURIComponent(cronId)}/runs?limit=${limit}`, {
       headers: this.headers(),
     });
     const data = await this.handle<{ runs: CronRun[] }>(res, "listRuns");
@@ -1473,7 +1592,7 @@ export class CronClient {
     if (updates.targetType !== undefined) body.target_type = updates.targetType;
     if (updates.targetConfig !== undefined) body.target_config = updates.targetConfig;
 
-    const res = await this.client.http(`${this.base}/${encodeURIComponent(cronId)}`, {
+    const res = await this.client.http(`${await this.base()}/${encodeURIComponent(cronId)}`, {
       method: "PATCH",
       headers: this.headers(),
       body: JSON.stringify(body),
@@ -1524,8 +1643,8 @@ export interface ListJobsOptions {
 export class JobsClient {
   constructor(private readonly client: PGBHubClientCore) {}
 
-  private get base(): string {
-    return `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.client.database)}/jobs`;
+  private async base(): Promise<string> {
+    return `${this.client.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.client.resolveDatabase())}/jobs`;
   }
 
   private headers(): Record<string, string> {
@@ -1551,7 +1670,7 @@ export class JobsClient {
     targetConfig: Record<string, unknown>,
     options: EnqueueJobOptions = {}
   ): Promise<BackgroundJob> {
-    const res = await this.client.http(this.base, {
+    const res = await this.client.http(await this.base(), {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
@@ -1569,7 +1688,7 @@ export class JobsClient {
 
   /** Fetch a single job by ID, or null if not found */
   async get(jobId: number): Promise<BackgroundJob | null> {
-    const res = await this.client.http(`${this.base}/${jobId}`, { headers: this.headers() });
+    const res = await this.client.http(`${await this.base()}/${jobId}`, { headers: this.headers() });
     if (res.status === 404) return null;
     const data = await this.handle<{ success: boolean; job: BackgroundJob }>(res, "get");
     return data.job;
@@ -1581,14 +1700,14 @@ export class JobsClient {
     if (options.status) params.set("status", options.status);
     if (options.limit) params.set("limit", String(options.limit));
     const qs = params.toString() ? `?${params.toString()}` : "";
-    const res = await this.client.http(`${this.base}${qs}`, { headers: this.headers() });
+    const res = await this.client.http(`${await this.base()}${qs}`, { headers: this.headers() });
     const data = await this.handle<{ success: boolean; jobs: BackgroundJob[]; total: number }>(res, "list");
     return data.jobs || [];
   }
 
   /** Cancel a pending/running job. Returns false if it could not be cancelled (already running or finished). */
   async cancel(jobId: number): Promise<boolean> {
-    const res = await this.client.http(`${this.base}/${jobId}/cancel`, { method: "POST", headers: this.headers() });
+    const res = await this.client.http(`${await this.base()}/${jobId}/cancel`, { method: "POST", headers: this.headers() });
     if (res.status === 409) return false;
     const data = await this.handle<{ success: boolean; cancelled: boolean }>(res, "cancel");
     return !!data.cancelled;
@@ -1768,28 +1887,37 @@ export class RealtimeClient {
    * Subscribe to a realtime channel via Server-Sent Events. Returns an
    * unsubscribe function. Requires a fetch implementation whose Response
    * exposes a readable stream body (Node 18+, browsers, Deno, Bun).
+   *
+   * A dropped or closed stream is reopened with a growing delay (up to 30s),
+   * sending Last-Event-ID so the server replays what it still holds. `onError`
+   * hears about each failure; a refusal (4xx other than 408/429) ends the subscription.
    */
   subscribe(channel: string, onEvent: (evt: RealtimeEvent) => void, onError?: (err: unknown) => void): () => void {
     const controller = new AbortController();
     const url = `${this.client.apiEndpoint}/api/v1/realtime/stream?channel=${encodeURIComponent(channel)}`;
+    let lastEventId = "";
+    let failures = 0;
 
-    (async () => {
-      try {
-        const res = await this.client.http(url, {
-          headers: { Accept: "text/event-stream", ...this.headers() },
-          signal: controller.signal,
+    const read = async () => {
+      const res = await this.client.http(url, {
+        headers: { Accept: "text/event-stream", ...this.headers(), ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}) },
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new PGBError(`Realtime subscribe failed [${res.status}]`, {
+          status: res.status,
+          retryAfter: Number(res.headers?.get?.("retry-after")) || undefined,
         });
-        if (!res.ok || !res.body) {
-          throw new PGBError(`Realtime subscribe failed [${res.status}]`, { status: res.status });
-        }
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let currentEvent = "message";
-        let currentData: string[] = [];
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let currentId = "";
+      let currentEvent = "message";
+      let currentData: string[] = [];
 
-        const flush = () => {
-          if (currentData.length === 0) return;
+      const flush = () => {
+        if (currentData.length > 0) {
           const raw = currentData.join("\n");
           let parsed: unknown = raw;
           try {
@@ -1797,32 +1925,60 @@ export class RealtimeClient {
           } catch {
             // leave as the raw string
           }
+          if (currentId) lastEventId = currentId;
+          failures = 0;
           onEvent({ event: currentEvent, data: parsed });
-          currentEvent = "message";
-          currentData = [];
-        };
+        }
+        currentId = "";
+        currentEvent = "message";
+        currentData = [];
+      };
 
-        // eslint-disable-next-line no-constant-condition
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-          for (const line of lines) {
-            if (line === "") {
-              flush();
-            } else if (line.startsWith("event:")) {
-              currentEvent = line.slice(6).trim();
-            } else if (line.startsWith("data:")) {
-              currentData.push(line.slice(5).trim());
-            }
+      // eslint-disable-next-line no-constant-condition
+      while (!controller.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          if (line === "") {
+            flush();
+          } else if (line.startsWith("id:")) {
+            currentId = line.slice(3).trim();
+          } else if (line.startsWith("event:")) {
+            currentEvent = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            currentData.push(line.slice(5).trim());
           }
         }
-      } catch (err) {
-        if ((err as { name?: string } | null)?.name !== "AbortError" && onError) {
-          onError(err);
+      }
+    };
+
+    (async () => {
+      while (!controller.signal.aborted) {
+        let wait = 0;
+        try {
+          await read();
+        } catch (err) {
+          if (controller.signal.aborted) break;
+          onError?.(err);
+          const status = err instanceof PGBError ? err.status : undefined;
+          if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) break;
+          if (err instanceof PGBError && err.retryAfter) wait = err.retryAfter * 1000;
         }
+        if (controller.signal.aborted) break;
+        wait ||= Math.min(this.client.retryDelayMs * 2 ** Math.min(failures, 10), 30000);
+        failures++;
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            controller.signal.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = setTimeout(done, wait);
+          controller.signal.addEventListener("abort", done, { once: true });
+        });
       }
     })();
 
@@ -1858,6 +2014,7 @@ export class PGBHubClientCore {
   readonly retryDelayMs: number;
   /** True when the caller named a database; otherwise requests leave it out and the server uses the one the API key belongs to. */
   private readonly databaseExplicit: boolean;
+  private databaseLookup?: Promise<string | undefined>;
   private readonly fetchImpl?: typeof fetch;
 
   /** HTTP Database Gateway Query API */
@@ -1962,14 +2119,48 @@ export class PGBHubClientCore {
     return new TableClient<T>(this, name);
   }
 
-  /** Collection helper for document store CRUD operations */
-  collection(name: string) {
-    return {
-      insertOne: (doc: Record<string, unknown>) => this.invokeAction(`insert_${name}`, doc),
-      find: (filter: Record<string, unknown> = {}) => this.invokeAction(`find_${name}`, filter),
-      updateOne: (filter: Record<string, unknown>, update: Record<string, unknown>) => this.invokeAction(`update_${name}`, { filter, update }),
-      deleteOne: (filter: Record<string, unknown>) => this.invokeAction(`delete_${name}`, filter),
-    };
+  /** A document collection: `insertOne`, `find`, `updateOne`, `deleteOne` and friends. */
+  collection<T = Record<string, any>>(name: string): CollectionClient<T> {
+    return new CollectionClient<T>(this, name);
+  }
+
+  /** Same as `table(name)`: rows through the data API. */
+  from<T = Record<string, any>>(name: string): TableClient<T> {
+    return this.table<T>(name);
+  }
+
+  /**
+   * The database the schema, cron, job and function routes address: the configured one, else the one the
+   * API key belongs to (asked once with a secret key, or through `projectId` with an account key).
+   */
+  async resolveDatabase(): Promise<string> {
+    if (this.databaseExplicit) return this.database;
+    this.databaseLookup ??= this.lookupDatabase();
+    const found = await this.databaseLookup;
+    if (!found) this.databaseLookup = undefined; // ask again next time
+    return found || this.database;
+  }
+
+  private async lookupDatabase(): Promise<string | undefined> {
+    const key = this.apiKey || "";
+    const headers = { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${key}` };
+    try {
+      if (key.startsWith("pgb_sec_")) {
+        const res = await this.http(`${this.endpoint}/sql`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sql: "SELECT current_database() AS database", read_only: true }),
+        });
+        return res.ok ? ((await res.json()) as any)?.rows?.[0]?.database : undefined;
+      }
+      if (key && !key.startsWith("pgb_pub_") && this.projectId) {
+        const res = await this.http(`${this.apiEndpoint}/api/v1/projects/${encodeURIComponent(this.projectId)}`, { headers });
+        return res.ok ? ((await res.json()) as any)?.resources?.database?.name : undefined;
+      }
+    } catch {
+      // the request that follows reports what is wrong
+    }
+    return undefined;
   }
 
   /**
@@ -2113,7 +2304,7 @@ export class PGBHubClientCore {
 
   /** Fetch the structured machine-readable /schema.json metadata */
   async getSchema(): Promise<SchemaJson> {
-    const url = `${this.apiEndpoint}/api/v1/databases/${encodeURIComponent(this.database)}/schema.json`;
+    const url = `${this.apiEndpoint}/api/v1/databases/${encodeURIComponent(await this.resolveDatabase())}/schema.json`;
     const res = await this.http(url, {
       headers: {
         Accept: "application/json",
@@ -2140,8 +2331,11 @@ export class PGBHubClientCore {
   }
 }
 
+/** `pgb pull` adds your tables and actions to this by declaration merging. */
+export interface PGBHubClientModels {}
+
 /** Dynamic PGBHub client instance allowing direct table models (e.g. pgbhub.user.find(...)) and action calls (e.g. pgb.saveUser({...})) */
-export type PGBHubClient = PGBHubClientCore & {
+export type PGBHubClient = PGBHubClientCore & PGBHubClientModels & {
   [key: string]: TableClient<any> & (<T = unknown>(params?: Record<string, unknown>, opts?: ActionInvokeOptions) => Promise<ActionResponse<T>>);
 };
 
