@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**New**
+- `pgb containers watch [container] --project <p>` follows a container deploy live (log, status, result), like
+  `gh run watch`; `--build <id>`, `--interval <s>`, `--exit-status`. Also `pgb containers list` and
+  `pgb containers builds <container>`, and `watchContainer` / `listContainers` / `listBuilds` for programs.
+
 ## 0.5.0
 
 **Changed behaviour**
