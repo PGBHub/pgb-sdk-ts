@@ -5,6 +5,7 @@ import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { createClient, type SchemaJson } from "./client";
+import { listBuilds, listContainers, watchContainer, WatchError, type WatchOptions } from "./watch";
 
 export async function runCli() {
   const args = process.argv.slice(2);
@@ -25,6 +26,10 @@ export async function runCli() {
       break;
     case "inspect":
       await handleInspect(args.slice(1));
+      break;
+    case "containers":
+    case "container":
+      await handleContainers(args.slice(1));
       break;
     case "help":
     case "--help":
@@ -48,6 +53,10 @@ Commands:
   pgb login            Authenticate CLI with your PGBHub account
   pgb pull             Pull /schema.json and generate TypeScript types (pgbhub.d.ts)
   pgb inspect          Print database semantic schema JSON to stdout
+  pgb containers list --project <p>                List a project's containers
+  pgb containers builds <container> --project <p>  Recent deploys, newest first
+  pgb containers watch [container] --project <p>   Follow a deploy live until it finishes
+      [--build <id>] [--interval <s>] [--exit-status]
   pgb help             Show this help documentation
 
 Options:
@@ -56,6 +65,7 @@ Options:
   --key <api-key>      PGBHub API Key (default: $PGBHUB_API_KEY)
   --db <dbname>        Target database name (default: the one the key belongs to)
   --out <filename>     Output filename for pgb pull (default: pgbhub.d.ts)
+  --project <id|slug>  Project for pgb containers (default: $PGBHUB_PROJECT_ID)
 `);
 }
 
@@ -436,6 +446,48 @@ export function connectionSettings(args: string[], home: string = os.homedir()):
   const endpoint = asked || saved.endpoint || "https://console.pgbhub.com";
   const apiKey = option(args, "--key") || process.env.PGBHUB_API_KEY || (!asked || asked === saved.endpoint ? saved.apiKey : undefined);
   return { endpoint, apiKey, database: option(args, "--db") || process.env.PGBHUB_DATABASE };
+}
+
+const CONTAINER_FLAGS_WITH_VALUE = new Set(["--project", "--build", "--interval", "--endpoint", "--key", "--db"]);
+
+/** The first argument that is neither a flag nor a flag's value. */
+function positional(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    if (CONTAINER_FLAGS_WITH_VALUE.has(args[i])) { i++; continue; }
+    if (!args[i].startsWith("--")) return args[i];
+  }
+  return undefined;
+}
+
+async function handleContainers(args: string[]) {
+  const sub = args[0] || "help";
+  const rest = args.slice(1);
+  const { endpoint, apiKey } = connectionSettings(rest);
+  const project = option(rest, "--project") || process.env.PGBHUB_PROJECT_ID;
+  if (!["list", "builds", "watch"].includes(sub)) {
+    console.log("Usage: pgb containers <list|builds|watch> [container] --project <id|slug>");
+    process.exit(sub === "help" || sub === "--help" ? 0 : 1);
+  }
+  if (!project) {
+    console.error("❌ Name the project: --project <id or slug> (or set PGBHUB_PROJECT_ID).");
+    process.exit(1);
+  }
+  const interval = option(rest, "--interval");
+  const opts: WatchOptions = {
+    endpoint, apiKey, project,
+    container: positional(rest),
+    build: option(rest, "--build"),
+    interval: interval ? Number(interval) : undefined,
+    exitStatus: rest.includes("--exit-status"),
+  };
+  try {
+    if (sub === "list") await listContainers(opts);
+    else if (sub === "builds") await listBuilds(opts);
+    else process.exitCode = await watchContainer(opts);
+  } catch (err) {
+    console.error(`❌ ${err instanceof WatchError ? err.message : (err as Error).message}`);
+    process.exit(1);
+  }
 }
 
 async function handlePull(args: string[]) {

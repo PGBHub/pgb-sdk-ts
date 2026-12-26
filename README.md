@@ -258,6 +258,22 @@ npx pgb pull --db my_database --out src/types/pgbhub.d.ts   # generate types fro
 npx pgb dev                                                 # run a local mock gateway (auth, SQL, mail, storage, functions)
 ```
 
+## Watch a container deploy
+
+Follow a deploy live in your terminal, like `gh run watch`: the build log streams as it grows, each status change
+is shown, and the last line says whether the new version went live.
+
+```bash
+export PGBHUB_API_KEY=pgb_sec_...      # an account key, or a project key allowed to use Containers
+npx pgb containers list --project shop
+npx pgb containers builds api --project shop        # recent deploys, newest first
+npx pgb containers watch api --project shop         # the latest deploy
+npx pgb containers watch api --project shop --build <id> --exit-status
+```
+
+`--exit-status` exits with 1 when the deploy did not go live, so a script or CI step can wait on it. The same
+functions are exported for programs: `watchContainer`, `listContainers`, `listBuilds`.
+
 ## Versioning
 
 Semantic versioning. See [CHANGELOG.md](./CHANGELOG.md).
